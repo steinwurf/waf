@@ -32,7 +32,7 @@ def options(ctx):
     ctx.add_option(
         "--cmake_jobs",
         default=None,
-        help="Number of jobs for CMake build",
+        help="Positive job limit for CMake builds. Overrides the configured limit.",
     )
 
     ctx.add_option(
@@ -77,6 +77,17 @@ def _cmake_configure(ctx, **kwargs):
     ctx.run_executable(command, **kwargs)
 
 
+def _cmake_jobs(ctx):
+    jobs = ctx.options.cmake_jobs
+    if jobs is None:
+        return None
+
+    # CMake accepts positive job counts up to INT_MAX.
+    if not str(jobs).isdecimal() or not 1 <= int(jobs) <= 2147483647:
+        ctx.fatal("--cmake_jobs must be an integer between 1 and 2147483647")
+    return int(jobs)
+
+
 def configure(ctx):
 
     if not ctx.is_toplevel():
@@ -108,6 +119,7 @@ def configure(ctx):
     ]
 
     ctx.env.CMAKE_BUILD_TYPE = ctx.options.cmake_build_type
+    ctx.env.CMAKE_JOBS = _cmake_jobs(ctx)
 
     # Add the generator if specified
     if ctx.options.cmake_generator:
@@ -156,6 +168,23 @@ def _cmake_build(ctx, **kwargs):
     ctx.run_executable(ctx.env.CMAKE_TEST_ARGS, **kwargs)
 
 
+def _uses_msbuild(ctx):
+    if platform.system() != "Windows":
+        return False
+
+    # The generator belongs to the configured tree, even when the build
+    # command does not repeat --cmake_generator.
+    cache = Path(ctx.env.CMAKE_BUILD_DIR) / "CMakeCache.txt"
+    if cache.is_file():
+        with cache.open(encoding="utf-8", errors="replace") as f:
+            for line in f:
+                if line.startswith("CMAKE_GENERATOR:INTERNAL="):
+                    return line.split("=", 1)[1].startswith("Visual Studio")
+
+    generator = ctx.options.cmake_generator or os.environ.get("CMAKE_GENERATOR")
+    return not generator or generator.startswith("Visual Studio")
+
+
 def build(ctx):
 
     if not ctx.is_toplevel():
@@ -200,23 +229,21 @@ def build(ctx):
         ctx.env.CMAKE_BUILD_DIR,
     ]
 
-    # Add flags to parallelize the build (these are different on windows)
-    # When using Ninja, let it handle parallelization automatically (except on Windows)
-    if platform.system() == "Windows":
-        # Parallelize MSBuild https://devblogs.microsoft.com/cppblog/improved-parallelism-in-msbuild/
+    jobs = _cmake_jobs(ctx) or getattr(ctx.env, "CMAKE_JOBS", None)
+    msbuild = _uses_msbuild(ctx)
+    if jobs:
+        cmake_build_cmd.extend(["--parallel", str(jobs)])
+    elif msbuild and "CMAKE_BUILD_PARALLEL_LEVEL" not in os.environ:
+        # Keep MSBuild parallel by default without masking CMake's environment.
         cmake_build_cmd.append("--parallel")
-        cmake_build_cmd.append("--")
-        cmake_build_cmd.append("/p:UseMultiToolTask=true")
-        cmake_build_cmd.append("/p:EnforceProcessCountAcrossBuilds=true")
-    else:
-        # Non-Windows platforms: only pass --parallel when jobs are set and
-        # the generator is not Ninja (Ninja parallelizes on its own).
-        if ctx.options.cmake_jobs and ctx.options.cmake_generator != "Ninja":
-            jobs = str(ctx.options.cmake_jobs)
-            cmake_build_cmd.extend(["--parallel", jobs])
 
     if ctx.options.cmake_verbose:
         cmake_build_cmd.append("--verbose")
+
+    if msbuild:
+        cmake_build_cmd.append("--")
+        cmake_build_cmd.append("/p:UseMultiToolTask=true")
+        cmake_build_cmd.append("/p:EnforceProcessCountAcrossBuilds=true")
 
     ctx.env.CMAKE_BUILD = cmake_build_cmd
 

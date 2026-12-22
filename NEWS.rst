@@ -6,6 +6,8 @@ of every change, see the Git log.
 
 Latest
 ------
+* Patch: CMake builds honor ``--cmake_jobs`` with Ninja and other generators.
+  A build can override the configured limit for that invocation.
 * Minor: Added the ``upgrade`` command, which upgrades the specified
   dependencies and the dependencies they pull in, while keeping the remaining
   dependencies at the version stored in the lock file.

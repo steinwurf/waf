@@ -39,6 +39,22 @@ Build waf and include our custom tools::
 This will produce a waf binary in the ``build`` folder which we may copy into
 our projects.
 
+CMake build jobs
+----------------
+
+Projects that load the ``cmake`` tool can set a job limit for a build tree
+and override it for one build::
+
+    python waf configure --cmake_jobs=4
+    python waf build --cmake_jobs=2
+    python waf build
+
+The last build uses four jobs again. The limit must be a positive integer.
+It applies to CMake builds, including Ninja, independently of Waf's ``-j``.
+Reconfigure without ``--cmake_jobs`` to clear the limit. With no limit, CMake
+honors ``CMAKE_BUILD_PARALLEL_LEVEL`` and otherwise uses the usual generator
+defaults, including parallel builds for MSBuild.
+
 Tests
 -----
 
