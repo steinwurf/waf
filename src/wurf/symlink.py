@@ -18,6 +18,10 @@ def create_symlink(from_path, to_path, overwrite=False, relative=False):
     if overwrite and os.path.lexists(path=to_path):
         _remove_symlink(path=to_path)
 
+    # A relative link target is resolved from the link's parent, while
+    # isdir resolves relative paths from the working directory.
+    target_is_directory = os.path.isdir(from_path)
+
     if relative:
         # If relative we should get the relative path from the location of the
         # symlink to the file or directory we want to point to
@@ -25,7 +29,7 @@ def create_symlink(from_path, to_path, overwrite=False, relative=False):
 
         from_path = os.path.relpath(from_path, start=parent_dir)
 
-    os.symlink(src=from_path, dst=to_path, target_is_directory=os.path.isdir(from_path))
+    os.symlink(src=from_path, dst=to_path, target_is_directory=target_is_directory)
 
 
 def _remove_symlink(path):

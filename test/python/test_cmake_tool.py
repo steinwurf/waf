@@ -3,7 +3,8 @@
 
 import sys
 import os
-import platform
+from types import SimpleNamespace
+
 import pytest
 
 # Mock waflib module to avoid import errors
@@ -39,126 +40,126 @@ sys.path.insert(0, tools_dir)
 import cmake  # noqa: E402
 
 
-class MockOptions:
-    """Mock options object for testing cmake tool."""
-
-    def __init__(self, cmake_generator="", cmake_jobs=4, cmake_verbose=False):
-        self.cmake_generator = cmake_generator
-        self.cmake_jobs = cmake_jobs
-        self.cmake_verbose = cmake_verbose
-        self.ctest_valgrind = False
-
-
-class MockEnv:
-    """Mock environment object for testing cmake tool."""
-
-    def __init__(self):
-        self.CMAKE_BUILD_DIR = "/tmp/build"
-        self.CMAKE_BUILD_TYPE = "Debug"
+class MockEnv(SimpleNamespace):
+    def __contains__(self, key):
+        return hasattr(self, key)
 
 
 class MockContext:
-    """Mock context object for testing cmake tool."""
-
-    def __init__(self, cmake_generator="", cmake_jobs=4):
-        self.options = MockOptions(cmake_generator, cmake_jobs)
-        self.env = MockEnv()
+    def __init__(self, tmp_path, generator="Ninja", jobs=None):
+        self.options = SimpleNamespace(
+            cmake_generator=generator,
+            cmake_jobs=jobs,
+            cmake_verbose=False,
+            cmake_build_dir=None,
+            cmake_build_type="Debug",
+            cmake_toolchain=None,
+            ctest_valgrind=False,
+        )
+        self.env = MockEnv(
+            CMAKE_BUILD_DIR=str(tmp_path),
+            CMAKE_SRC_DIR=str(tmp_path),
+            CMAKE_BUILD_TYPE="Debug",
+        )
+        self.path = SimpleNamespace(abspath=lambda: str(tmp_path))
 
     def is_toplevel(self):
         return True
 
-    def search_executable(self, name):
-        """Mock search_executable method."""
-        return f"/usr/bin/{name}"
+    def find_program(self, name, mandatory):
+        pass
+
+    def fatal(self, message):
+        raise ValueError(message)
 
 
-@pytest.mark.skipif(
-    platform.system() == "Windows",
-    reason="Windows uses MSBuild flags; this assertion covers non-Windows behavior",
+@pytest.fixture(autouse=True)
+def build_environment(monkeypatch):
+    monkeypatch.setattr(cmake.platform, "system", lambda: "Linux")
+    monkeypatch.delenv("CMAKE_BUILD_PARALLEL_LEVEL", raising=False)
+
+
+@pytest.mark.parametrize(
+    "generator", ["Ninja", "Ninja Multi-Config", "Unix Makefiles", ""]
 )
-def test_cmake_build_ninja_no_parallel():
-    """Test that when Ninja generator is used, no --parallel flags are added."""
-    ctx = MockContext(cmake_generator="Ninja")
-
-    # Call the build function
+def test_explicit_jobs(tmp_path, generator):
+    ctx = MockContext(tmp_path, generator, jobs="3")
     cmake.build(ctx)
-
-    # Check that CMAKE_BUILD is set correctly
-    assert hasattr(ctx.env, "CMAKE_BUILD")
-    build_cmd = ctx.env.CMAKE_BUILD
-
-    # Should contain basic cmake build command
-    assert "cmake" in build_cmd
-    assert "--build" in build_cmd
-    assert ctx.env.CMAKE_BUILD_DIR in build_cmd
-
-    # Should NOT contain --parallel flag when using Ninja
-    assert "--parallel" not in build_cmd
+    assert ctx.env.CMAKE_BUILD == ["cmake", "--build", str(tmp_path), "--parallel", "3"]
 
 
-@pytest.mark.skipif(
-    platform.system() == "Windows",
-    reason="Windows uses MSBuild flags; this assertion covers non-Windows behavior",
+def test_configured_jobs_and_one_build_override(tmp_path, monkeypatch):
+    ctx = MockContext(tmp_path, jobs="2")
+    cmake.configure(ctx)
+
+    monkeypatch.setenv("CMAKE_BUILD_PARALLEL_LEVEL", "4")
+    for override, expected in [(None, "2"), ("1", "1"), (None, "2")]:
+        ctx.options.cmake_jobs = override
+        cmake.build(ctx)
+        assert ctx.env.CMAKE_BUILD[-2:] == ["--parallel", expected]
+
+
+def test_reconfigure_without_jobs_clears_the_limit(tmp_path):
+    ctx = MockContext(tmp_path, jobs="2")
+    cmake.configure(ctx)
+    ctx.options.cmake_jobs = None
+    cmake.configure(ctx)
+    cmake.build(ctx)
+    assert "--parallel" not in ctx.env.CMAKE_BUILD
+
+
+@pytest.mark.parametrize("level", [None, "", "2"])
+def test_no_jobs_uses_cmake_default(tmp_path, monkeypatch, level):
+    if level is not None:
+        monkeypatch.setenv("CMAKE_BUILD_PARALLEL_LEVEL", level)
+    ctx = MockContext(tmp_path)
+    cmake.configure(ctx)
+    cmake.build(ctx)
+    assert ctx.env.CMAKE_BUILD == ["cmake", "--build", str(tmp_path)]
+
+
+@pytest.mark.parametrize("jobs", ["0", "-1", "", "abc", "1.5", "2147483648"])
+@pytest.mark.parametrize("command", [cmake.configure, cmake.build])
+def test_invalid_jobs(tmp_path, jobs, command):
+    ctx = MockContext(tmp_path, jobs=jobs)
+    with pytest.raises(ValueError, match="--cmake_jobs"):
+        command(ctx)
+
+
+@pytest.mark.parametrize(
+    "generator", ["Ninja", "Ninja Multi-Config", "NMake Makefiles"]
 )
-def test_cmake_build_unix_makefiles_with_parallel():
-    """Test that when Unix Makefiles generator is used, --parallel flags are added."""
-    ctx = MockContext(cmake_generator="Unix Makefiles", cmake_jobs=8)
-
-    # Call the build function
+def test_windows_other_generators_do_not_get_msbuild_flags(
+    tmp_path, monkeypatch, generator
+):
+    monkeypatch.setattr(cmake.platform, "system", lambda: "Windows")
+    (tmp_path / "CMakeCache.txt").write_text(f"CMAKE_GENERATOR:INTERNAL={generator}\n")
+    ctx = MockContext(tmp_path, generator="", jobs="2")
     cmake.build(ctx)
-
-    # Check that CMAKE_BUILD is set correctly
-    assert hasattr(ctx.env, "CMAKE_BUILD")
-    build_cmd = ctx.env.CMAKE_BUILD
-
-    # Should contain basic cmake build command
-    assert "cmake" in build_cmd
-    assert "--build" in build_cmd
-    assert ctx.env.CMAKE_BUILD_DIR in build_cmd
-
-    # Should contain --parallel flag when NOT using Ninja
-    assert "--parallel" in build_cmd
-    assert "8" in build_cmd
+    assert ctx.env.CMAKE_BUILD == ["cmake", "--build", str(tmp_path), "--parallel", "2"]
 
 
-@pytest.mark.skipif(
-    platform.system() == "Windows",
-    reason="Windows uses MSBuild flags; this assertion covers non-Windows behavior",
+@pytest.mark.parametrize(
+    "jobs,level,parallel",
+    [(None, None, ["--parallel"]), (None, "3", []), ("2", "3", ["--parallel", "2"])],
 )
-def test_cmake_build_no_generator_with_parallel():
-    """Test that when no generator is specified, --parallel flags are added."""
-    ctx = MockContext(cmake_generator="")
-
-    # Call the build function
+def test_msbuild_keeps_native_flags(tmp_path, monkeypatch, jobs, level, parallel):
+    monkeypatch.setattr(cmake.platform, "system", lambda: "Windows")
+    if level is not None:
+        monkeypatch.setenv("CMAKE_BUILD_PARALLEL_LEVEL", level)
+    (tmp_path / "CMakeCache.txt").write_text(
+        "CMAKE_GENERATOR:INTERNAL=Visual Studio 17 2022\n"
+    )
+    ctx = MockContext(tmp_path, generator="", jobs=jobs)
+    ctx.options.cmake_verbose = True
     cmake.build(ctx)
-
-    # Check that CMAKE_BUILD is set correctly
-    assert hasattr(ctx.env, "CMAKE_BUILD")
-    build_cmd = ctx.env.CMAKE_BUILD
-
-    # Should contain basic cmake build command
-    assert "cmake" in build_cmd
-    assert "--build" in build_cmd
-    assert ctx.env.CMAKE_BUILD_DIR in build_cmd
-
-    # Should contain --parallel flag when NOT using Ninja (empty string != "Ninja")
-    assert "--parallel" in build_cmd
-
-
-@pytest.mark.skipif(
-    platform.system() == "Windows",
-    reason="Windows uses MSBuild flags; this assertion covers non-Windows behavior",
-)
-def test_cmake_build_ninja_case_sensitive():
-    """Test that the Ninja check is case sensitive."""
-    ctx = MockContext(cmake_generator="ninja")  # lowercase
-
-    # Call the build function
-    cmake.build(ctx)
-
-    # Check that CMAKE_BUILD is set correctly
-    assert hasattr(ctx.env, "CMAKE_BUILD")
-    build_cmd = ctx.env.CMAKE_BUILD
-
-    # Should contain --parallel flag when using lowercase "ninja" (not exactly "Ninja")
-    assert "--parallel" in build_cmd
+    assert ctx.env.CMAKE_BUILD == [
+        "cmake",
+        "--build",
+        str(tmp_path),
+        *parallel,
+        "--verbose",
+        "--",
+        "/p:UseMultiToolTask=true",
+        "/p:EnforceProcessCountAcrossBuilds=true",
+    ]

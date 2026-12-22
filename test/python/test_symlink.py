@@ -3,6 +3,9 @@
 
 import os
 import sys
+from unittest.mock import patch
+
+import pytest
 
 from wurf.symlink import create_symlink
 from wurf.error import RelativeSymlinkError
@@ -70,3 +73,34 @@ def test_symlink_file(testdirectory):
         )
 
     assert os.path.isfile(link_path)
+
+
+@pytest.mark.parametrize("relative", [True, False])
+@pytest.mark.parametrize("directory", [True, False])
+def test_symlink_target_type(tmp_path, monkeypatch, relative, directory):
+    # The same relative name in the working directory has the opposite type.
+    parent = tmp_path / "links"
+    parent.mkdir()
+    target = parent / "target"
+    working = tmp_path / "elsewhere"
+    working.mkdir()
+    other = working / "target"
+    if directory:
+        target.mkdir()
+        other.touch()
+    else:
+        target.touch()
+        other.mkdir()
+    monkeypatch.chdir(working)
+
+    link = parent / "link"
+    link.touch()
+    # Check the Windows flag without needing permission to create a symlink.
+    with patch("os.symlink") as symlink:
+        create_symlink(str(target), str(link), overwrite=True, relative=relative)
+        symlink.assert_called_once_with(
+            src="target" if relative else str(target),
+            dst=str(link),
+            target_is_directory=directory,
+        )
+    assert not link.exists()
