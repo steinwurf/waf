@@ -6,6 +6,8 @@ of every change, see the Git log.
 
 Latest
 ------
+* Patch: Relative symlinks on Windows now use the correct file or directory
+  type even when the link is outside the working directory.
 * Patch: CMake builds honor ``--cmake_jobs`` with Ninja and other generators.
   A build can override the configured limit for that invocation.
 * Minor: Added the ``upgrade`` command, which upgrades the specified
